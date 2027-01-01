@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ALVIONTA Core: an open-source safety layer for AI agent workflows. Try an offline recovery simulation.">
+  <title>ALVIONTA Core — Reliable agent workflows</title>
+  <link rel="stylesheet" href="site.css">
+  <script src="demo.js" defer></script>
+</head>
+<body>
+<header class="nav"><div class="wrap nav-inner">
+  <a class="brand" href="./"><span aria-hidden="true" class="mark">A</span> ALVIONTA<span class="muted"> Core</span></a>
+  <nav aria-label="Main"><a href="#demo">Demo</a><a href="https://github.com/SOFTCHELL/alvionta-core/blob/main/docs/PROVIDERS.md">Docs</a><a class="nav-repo" href="https://github.com/SOFTCHELL/alvionta-core">GitHub ↗</a></nav>
+</div></header>
+<main>
+<section class="hero wrap">
+  <div>
+    <div class="version">v0.3.0 · Open-source developer preview</div>
+    <h1>Run agent workflows.<br><em>Recover safely.</em></h1>
+    <p>Reserve cost before dispatch, require explicit approval, and stop uncertain paid work from being silently replayed.</p>
+    <div class="actions"><a class="primary" href="#demo">Try the offline demo</a><a class="secondary" href="https://github.com/SOFTCHELL/alvionta-core">View source ↗</a></div>
+    <p class="caption">Python 3.10+ · SQLite · Apache 2.0 · No runtime dependencies</p>
+  </div>
+  <div class="visual" aria-label="Example workflow with a pending review">
+    <div class="visual-head"><span>Workflow / failure recovery</span><span class="online">● Local</span></div>
+    <div class="mini-row"><span class="node ok">1</span><div><strong>Prepare input</strong><small>Local task</small></div><span class="pill ok">Done</span></div>
+    <div class="mini-row"><span class="node warn">2</span><div><strong>Model request</strong><small>Lease expired; outcome uncertain</small></div><span class="pill warn">Review</span></div>
+    <div class="mini-row"><span class="node idle">3</span><div><strong>Package result</strong><small>Waiting for verified outcome</small></div><span class="pill idle">Blocked</span></div>
+    <div class="notice"><strong>New dispatch paused.</strong><br>Reconcile the request before proceeding.</div>
+  </div>
+</section>
+<section class="surface"><div class="wrap feature-grid">
+  <article><h2>Budget reservations</h2><p>Book caller-defined units atomically before work starts. Provider charges still need separate limits.</p></article>
+  <article><h2>Explicit approval</h2><p>Review completed dependency inputs, then approve or reject a gated task.</p></article>
+  <article><h2>Durable recovery</h2><p>Persist leases, dispatch markers and transitions; leave uncertain outcomes for human reconciliation.</p></article>
+</div></section>
+<section id="demo" class="wrap demo-section">
+  <div class="section-title"><h2>Try a worker failure</h2><p>Interactive simulation. No API keys, requests, real model output or actual spend.</p></div>
+  <div class="demo-grid">
+    <div class="panel">
+      <div class="panel-head"><h3>Workflow</h3><span id="phase" class="pill idle">Awaiting approval</span></div>
+      <div class="budget-line"><span>Reserved budget</span><strong id="budget">0 / 5 units</strong></div>
+      <div class="meter" role="progressbar" aria-label="Reserved budget" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0" id="meter"><span id="fill"></span></div>
+      <div class="task"><strong>Prepare brief</strong><span class="pill ok">Done</span></div>
+      <div class="task"><strong>Model review</strong><span id="model" class="pill warn">Approval required</span></div>
+      <div class="task"><strong>Package result</strong><span id="downstream" class="pill idle">Waiting</span></div>
+      <p id="explanation" class="explanation" aria-live="polite">Review the synthetic input. No model dispatch is allowed until it is approved.</p>
+      <div class="actions demo-actions"><button class="primary" id="next">Approve and dispatch</button><button class="secondary" id="reset">Reset</button></div>
+    </div>
+    <aside class="panel event-panel"><div class="panel-head"><h3>Transition journal</h3></div><ol id="events"><li><span class="event-index">01</span><div><strong>Run created</strong><small>Budget: 5 reservation units</small></div></li><li><span class="event-index">02</span><div><strong>Local task completed</strong><small>Prepare brief</small></div></li></ol></aside>
+  </div>
+</section>
+<section class="surface"><div class="wrap integration">
+  <div><h2>Choose your model provider</h2><p>Explicit routes with offline-tested protocol adapters. No automatic fallback or live provider validation claims.</p></div>
+  <div class="provider-grid">
+    <div><strong>OpenAI</strong><small>Responses API</small></div>
+    <div><strong>Claude</strong><small>Anthropic Messages</small></div>
+    <div><strong>DeepSeek</strong><small>Chat Completions</small></div>
+    <div><strong>Ollama</strong><small>Local endpoint</small></div>
+  </div>
+</div></section>
+<section class="wrap start">
+  <div><h2>Get started in your terminal.</h2><p>Run the local, read-only dashboard or the free example. Help us test real failure modes across platforms.</p><a href="https://github.com/SOFTCHELL/alvionta-core/issues">Explore contribution tasks ↗</a></div>
+  <div class="terminal"><div class="terminal-top">Terminal · local only</div><pre><code>git clone https://github.com/SOFTCHELL/alvionta-core.git
+cd alvionta-core
+python -m alvionta_core monitor --demo</code></pre></div>
+</section>
+</main>
+<footer class="wrap footer"><span>Apache-2.0 · ALVIONTA Core</span><span>Developer preview; no hard billing cap or remote exactly-once guarantee.</span><a href="https://github.com/SOFTCHELL/alvionta-core/blob/main/docs/OPERATIONS.md">Operational limits</a></footer>
+</body>
+</html>

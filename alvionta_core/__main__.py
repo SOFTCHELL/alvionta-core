@@ -59,7 +59,22 @@ def main():
         if command == "events":
             p.add_argument("--after", type=int, default=0)
             p.add_argument("--limit", type=int, default=100)
+    monitor = sub.add_parser("monitor", help="serve local read-only run dashboard")
+    monitor.add_argument("database", type=Path, nargs="?")
+    monitor.add_argument("run_id", nargs="?")
+    monitor.add_argument("--demo", action="store_true", help="use temporary synthetic sample data")
+    monitor.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    if args.command == "monitor":
+        from .monitor import serve_monitor
+        if args.demo and (args.database is not None or args.run_id is not None):
+            parser.error("--demo does not take a database or run ID")
+        if not args.demo and (args.database is None or args.run_id is None):
+            parser.error("monitor requires database and run ID, or --demo")
+        if not 0 <= args.port <= 65535:
+            parser.error("port must be between 0 and 65535")
+        serve_monitor(args.database, args.run_id, demo=args.demo, port=args.port)
+        return
     if args.command == "demo":
         data = demo()
     else:

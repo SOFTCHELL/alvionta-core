@@ -24,6 +24,10 @@ The snapshot returns dispatch reasons for pending tasks; a direct dependency's f
 
 Stop all v0.1 workers, take a consistent SQLite backup, and then open the database using v0.2. The migration adds a task approval column and an events table in a single transaction; existing tasks default to not requiring approval. Existing runs get a `journal_started` marker: old history is not reconstructed. Do not run mixed versions, downgrade against the upgraded database, or restore an old backup while another worker may still process tasks. Test upgrades using a disposable copy. v0.2 remains a developer preview; API and schema stability are not yet guaranteed.
 
+## Upgrade v0.2 to v0.3
+
+Stop all old workers and back up the database. The schema adds a one-shot dispatch marker. A paid task with any prior claim is conservatively marked as already dispatched during migration (the historic external outcome is unknown); this is not evidence that a provider was called. Old and new workers must not share an upgraded database. The local dashboard reads only already-upgraded v0.3 databases and does not recover expired leases.
+
 ## External providers
 
-No adapter currently performs API calls. Future integrations must explicitly configure timeouts and retry behavior, redact secrets and sensitive payloads, test uncertain outcomes with mock providers, and require opt-in for live spending.
+See [model adapters and safety limits](PROVIDERS.md). Positive reservations are required for all adapter dispatch. A recorded dispatch marker is a local admission event, not proof of actual network delivery. Built-in model routing is explicit, with no automatic fallback or retry. Use a trusted operator and separate provider-side limits.

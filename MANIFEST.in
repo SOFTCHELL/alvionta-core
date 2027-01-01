@@ -1,0 +1,6 @@
+include LICENSE NOTICE README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md ROADMAP.md
+recursive-include docs *.md *.html *.css *.js .nojekyll
+recursive-include examples *.py
+recursive-include benchmarks *.py
+recursive-include tests *.py
+global-exclude *.py[cod] *.sqlite *.db
