@@ -1,0 +1,17 @@
+name: Feature or integration proposal
+description: Describe the use case and evidence of need
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Developer problem
+      description: What would this enable that is difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Proposed behavior and acceptance tests
+    validations:
+      required: true

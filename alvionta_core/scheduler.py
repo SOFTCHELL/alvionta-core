@@ -24,6 +24,7 @@ class TaskSpec:
     payload: Any = None
     reserve: int = 0
     max_attempts: int = 3
+    requires_approval: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ def _validate(specs: Iterable[TaskSpec]) -> list[TaskSpec]:
         if s.key in keys:
             raise ValueError("duplicate task key")
         keys.add(s.key)
+        if type(s.requires_approval) is not bool:
+            raise ValueError("requires_approval must be boolean")
         _uint(s.reserve, "reserve")
         if _uint(s.max_attempts, "max_attempts") < 1:
             raise ValueError("max_attempts must be positive")
@@ -96,7 +99,34 @@ class Queue:
                 reserve INTEGER NOT NULL, max_attempts INTEGER NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending', attempt INTEGER NOT NULL DEFAULT 0,
                 token TEXT, lease_until REAL, result TEXT,
+                approval TEXT NOT NULL DEFAULT 'not_required',
                 PRIMARY KEY (run_id, key))""")
+            # In-place, transactional migration from the v0.1 schema.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+            if "approval" not in columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN approval TEXT NOT NULL DEFAULT 'not_required'")
+            # Also block an accidental legacy worker from dispatching an unapproved task.
+            db.execute("""CREATE TRIGGER IF NOT EXISTS reject_unapproved_claim
+                BEFORE UPDATE OF status ON tasks
+                WHEN NEW.status='running' AND OLD.approval IN ('pending','rejected')
+                BEGIN SELECT RAISE(ABORT, 'task approval required'); END""")
+            existing = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'"
+            ).fetchone()
+            db.execute("""CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
+                timestamp REAL NOT NULL, task_key TEXT, kind TEXT NOT NULL,
+                status TEXT, attempt INTEGER)""")
+            db.execute("CREATE INDEX IF NOT EXISTS events_run_id ON events(run_id,id)")
+            if existing is None:
+                now = self._now()
+                for run in db.execute("SELECT id FROM runs").fetchall():
+                    self._event(db, run["id"], now, "journal_started")
+
+    @staticmethod
+    def _event(db, rid, now, kind, *, key=None, status=None, attempt=None):
+        db.execute("""INSERT INTO events(run_id,timestamp,task_key,kind,status,attempt)
+            VALUES (?,?,?,?,?,?)""", (rid, now, key, kind, status, attempt))
 
     @contextmanager
     def _tx(self):
@@ -135,17 +165,24 @@ class Queue:
         with self._tx() as db:
             db.execute("INSERT INTO runs(id,budget) VALUES (?,?)", (rid, budget))
             db.executemany("""INSERT INTO tasks
-                (run_id,key,position,deps,payload,reserve,max_attempts) VALUES (?,?,?,?,?,?,?)""",
+                (run_id,key,position,deps,payload,reserve,max_attempts,approval)
+                VALUES (?,?,?,?,?,?,?,?)""",
                 [(rid, s.key, i, _json(s.deps), _json(s.payload), s.reserve,
-                  1 if s.reserve else s.max_attempts) for i, s in enumerate(items)])
+                  1 if s.reserve else s.max_attempts,
+                  "pending" if s.requires_approval else "not_required") for i, s in enumerate(items)])
+            self._event(db, rid, self._now(), "run_created")
         return rid
 
     def _recover(self, db, rid: str, now: float) -> None:
-        db.execute("""UPDATE tasks SET status=CASE
-            WHEN reserve>0 THEN 'needs_review'
-            WHEN attempt<max_attempts THEN 'pending' ELSE 'failed' END,
-            token=NULL, lease_until=NULL
-            WHERE run_id=? AND status='running' AND lease_until<=?""", (rid, now))
+        expired = db.execute("""SELECT * FROM tasks WHERE run_id=?
+            AND status='running' AND lease_until<=? ORDER BY position""", (rid, now)).fetchall()
+        for task in expired:
+            status = ("needs_review" if task["reserve"] else
+                      "pending" if task["attempt"] < task["max_attempts"] else "failed")
+            db.execute("""UPDATE tasks SET status=?,token=NULL,lease_until=NULL
+                WHERE run_id=? AND key=?""", (status, rid, task["key"]))
+            self._event(db, rid, now, "lease_expired", key=task["key"],
+                        status=status, attempt=task["attempt"])
 
     def recover(self, run_id: str) -> None:
         with self._tx() as db:
@@ -155,8 +192,54 @@ class Queue:
         if type(paused) is not bool:
             raise ValueError("paused must be boolean")
         with self._tx() as db:
-            if db.execute("UPDATE runs SET paused=? WHERE id=?", (paused, run_id)).rowcount != 1:
+            row = db.execute("SELECT paused FROM runs WHERE id=?", (run_id,)).fetchone()
+            if row is None:
                 raise KeyError(run_id)
+            if bool(row["paused"]) != paused:
+                db.execute("UPDATE runs SET paused=? WHERE id=?", (paused, run_id))
+                self._event(db, run_id, self._now(), "run_paused" if paused else "run_resumed")
+
+    def approval_context(self, run_id: str, key: str) -> dict[str, Any] | None:
+        """Return local payload and completed inputs for a trusted reviewer.
+
+        Unlike snapshots and events, this may contain sensitive task data.
+        """
+        with self._tx() as db:
+            rows = {row["key"]: row for row in db.execute(
+                "SELECT * FROM tasks WHERE run_id=?", (run_id,))}
+            task = rows.get(key)
+            if task is None or task["status"] != "pending" or task["approval"] != "pending":
+                return None
+            deps = json.loads(task["deps"])
+            if any(rows[d]["status"] != "done" for d in deps):
+                return None
+            return {"key": key, "reserve": task["reserve"], "payload": json.loads(task["payload"]),
+                    "inputs": {d: json.loads(rows[d]["result"]) for d in deps}}
+
+    def decide_approval(self, run_id: str, key: str, *, approved: bool) -> bool:
+        """A trusted operator approves or rejects an explicitly gated task.
+
+        Approval is per task (including safe local retries), not per attempt.
+        Dependencies must be complete before approval so inputs can be reviewed.
+        Rejection is terminal; it does not reserve the budget.
+        """
+        if type(approved) is not bool:
+            raise ValueError("approved must be boolean")
+        with self._tx() as db:
+            rows = {row["key"]: row for row in db.execute(
+                "SELECT * FROM tasks WHERE run_id=?", (run_id,))}
+            task = rows.get(key)
+            if task is None or task["status"] != "pending" or task["approval"] != "pending":
+                return False
+            if approved and any(rows[d]["status"] != "done" for d in json.loads(task["deps"])):
+                return False
+            approval = "approved" if approved else "rejected"
+            status = "pending" if approved else "failed"
+            db.execute("UPDATE tasks SET approval=?,status=? WHERE run_id=? AND key=?",
+                       (approval, status, run_id, key))
+            self._event(db, run_id, self._now(), "approval_" + approval, key=key,
+                        status=status, attempt=task["attempt"])
+            return True
 
     def claim(self, run_id: str, *, lease_seconds: float = 60) -> Claim | None:
         duration = self._duration(lease_seconds)
@@ -176,6 +259,8 @@ class Queue:
                 deps = json.loads(t["deps"])
                 if t["status"] != "pending" or any(by_key[d]["status"] != "done" for d in deps):
                     continue
+                if t["approval"] == "pending":
+                    continue
                 if t["reserve"] > run["budget"] - run["allocated"]:
                     continue
                 token, until = str(uuid4()), now + duration
@@ -183,6 +268,8 @@ class Queue:
                     token=?,lease_until=? WHERE run_id=? AND key=?""",
                     (token, until, run_id, t["key"]))
                 db.execute("UPDATE runs SET allocated=allocated+? WHERE id=?", (t["reserve"], run_id))
+                self._event(db, run_id, now, "task_claimed", key=t["key"],
+                            status="running", attempt=t["attempt"] + 1)
                 return Claim(run_id, t["key"], token, t["attempt"] + 1, t["reserve"], until,
                              json.loads(t["payload"]),
                              {d: json.loads(by_key[d]["result"]) for d in deps})
@@ -212,6 +299,8 @@ class Queue:
                       else "pending" if t["attempt"] < t["max_attempts"] else "failed")
             db.execute("""UPDATE tasks SET status=?,result=?,token=NULL,lease_until=NULL
                 WHERE run_id=? AND key=?""", (status, encoded, claim.run_id, claim.key))
+            self._event(db, claim.run_id, now, "task_finished" if success else "task_failed",
+                        key=claim.key, status=status, attempt=t["attempt"])
             return True
 
     def resolve_review(self, run_id: str, key: str, *, completed: bool, result: Any = None) -> bool:
@@ -220,9 +309,28 @@ class Queue:
             raise ValueError("completed must be boolean")
         with self._tx() as db:
             encoded = _json(result) if completed else None
-            return db.execute("""UPDATE tasks SET status=?,result=? WHERE run_id=? AND key=?
-                AND status='needs_review'""",
-                ("done" if completed else "failed", encoded, run_id, key)).rowcount == 1
+            status = "done" if completed else "failed"
+            task = db.execute("""SELECT attempt FROM tasks WHERE run_id=? AND key=?
+                AND status='needs_review'""", (run_id, key)).fetchone()
+            if task is None:
+                return False
+            db.execute("UPDATE tasks SET status=?,result=? WHERE run_id=? AND key=?",
+                       (status, encoded, run_id, key))
+            self._event(db, run_id, self._now(), "review_resolved", key=key,
+                        status=status, attempt=task["attempt"])
+            return True
+
+    def events(self, run_id: str, *, after: int = 0, limit: int = 100) -> list[dict[str, Any]]:
+        """Read the metadata-only transition journal in event-ID order without recovery writes."""
+        _uint(after, "after")
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer in [1, 1000]")
+        with self._tx() as db:
+            if db.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone() is None:
+                raise KeyError(run_id)
+            return [dict(row) for row in db.execute(
+                """SELECT id,timestamp,task_key,kind,status,attempt FROM events
+                WHERE run_id=? AND id>? ORDER BY id LIMIT ?""", (run_id, after, limit))]
 
     def snapshot(self, run_id: str) -> dict[str, Any]:
         with self._tx() as db:
@@ -230,7 +338,33 @@ class Queue:
             if run is None:
                 raise KeyError(run_id)
             self._recover(db, run_id, self._now())
-            rows = db.execute("""SELECT key,status,attempt,reserve,lease_until
+            rows = db.execute("""SELECT key,status,attempt,reserve,lease_until,approval,deps
                 FROM tasks WHERE run_id=? ORDER BY position""", (run_id,)).fetchall()
+            by_key = {row["key"]: row for row in rows}
+            blocked = any(row["status"] == "needs_review" for row in rows)
+            remaining = run["budget"] - run["allocated"]
+            tasks = []
+            for row in rows:
+                task = dict(row)
+                deps = json.loads(task.pop("deps"))
+                if row["status"] == "pending":
+                    if blocked:
+                        reason = "review_required"
+                    elif run["paused"]:
+                        reason = "paused"
+                    elif any(by_key[d]["status"] == "failed" for d in deps):
+                        reason = "dependency_failed"
+                    elif any(by_key[d]["status"] != "done" for d in deps):
+                        reason = "waiting_dependencies"
+                    elif row["approval"] == "pending":
+                        reason = "approval_required"
+                    elif row["reserve"] > remaining:
+                        reason = "budget_exhausted"
+                    else:
+                        reason = "ready"
+                else:
+                    reason = row["status"]
+                task["dispatch_state"] = reason
+                tasks.append(task)
             return {"run_id": run_id, "budget": run["budget"], "allocated": run["allocated"],
-                    "paused": bool(run["paused"]), "tasks": [dict(row) for row in rows]}
+                    "remaining": remaining, "paused": bool(run["paused"]), "tasks": tasks}
