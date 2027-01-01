@@ -18,6 +18,7 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python -m examples.demo
       - run: python -m alvionta_core demo
+      - run: python -m examples.model_workflow
       - run: python -m benchmarks.concurrency --tasks 100 --workers 8 --budget 70
   package:
     runs-on: ubuntu-latest

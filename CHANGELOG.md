@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+- Provider-neutral text adapters for OpenAI Responses, Anthropic Claude Messages,
+  DeepSeek Chat Completions, localhost Ollama, and the offline mock.
+- Atomic dispatch marker, with conservative v0.2 migration.
+- No automatic provider retries, redirects, or fallback.
+- Read-only, loopback-only web monitor with synthetic demo.
+- Manual PyPI trusted-publishing workflow; actual registry setup pending.
+- Offline protocol and safety tests, including concurrent dispatch and local HTTP.
+
+
 ## 0.2.0
 - Explicit task approval and a trusted reviewer context.
 - Durable, paginated local transition journal.

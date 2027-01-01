@@ -8,9 +8,11 @@ Python 3.10+ · SQLite · Apache-2.0 · zero runtime dependencies
 
 When a worker crashes after sending a billable AI request, the remote service may have already processed it. Replaying that request can duplicate charges or actions. ALVIONTA Core persists task ownership and reservations, and stops new dispatch when a paid outcome is uncertain. A trusted operator reconciles the outcome with independent evidence.
 
-This is a standalone, early developer preview extracted and reimplemented from ALVIONTA's scheduling policies, not the private video studio or a hosted agent service. No live model providers are bundled.
+This is a standalone, early developer preview extracted and reimplemented from ALVIONTA's scheduling policies, not the private video studio or a hosted agent service. Includes explicit, opt-in text adapters for OpenAI, Claude, DeepSeek and local Ollama, with offline tests; live providers have not yet been validated.
 
 ## Try it in under a minute
+
+[Interactive offline browser demo](https://softchell.github.io/alvionta-core/) (when the GitHub Pages deployment is enabled).
 
 ```sh
 git clone https://github.com/SOFTCHELL/alvionta-core.git
@@ -28,7 +30,7 @@ No API key or external service is needed. The demo shows three snapshots:
 
 The demo simulates the provider result; it does not send requests or demonstrate real billing savings.
 
-Install from the checkout with `python -m pip install .`; the installed command is `alvionta-core demo`. PyPI distribution is planned, not yet published.
+Install from the checkout with `python -m pip install .`; the installed command is `alvionta-core demo`. PyPI distribution is not yet published; a manual [trusted-publishing workflow](docs/PUBLISHING.md) is prepared.
 
 ## Use it in Python
 
@@ -66,7 +68,28 @@ print(queue.events(run))
 - Uses per-attempt lease tokens to reject stale completions.
 - Supports safe, repeatable local-task retries, pause/resume, explicit task approval and paid-outcome reconciliation.
 - Persists a transition journal without task payloads, results or lease tokens.
+- Atomically admits an external dispatch only once per reserved task; no automatic model fallback.
 - Explains pending work: dependencies, failed immediate dependency, approval, budget, pause or unresolved review.
+
+## Model adapters (v0.3)
+
+Try the mock model workflow without an API key:
+
+```sh
+python -m examples.model_workflow
+```
+
+Explicit routes support OpenAI Responses, Anthropic Claude Messages, DeepSeek Chat Completions and localhost Ollama. They use positive reservations, one-shot dispatch admission and no hidden retries. Live calls require explicit opt-in and caller credentials. See [provider usage and safety limits](docs/PROVIDERS.md).
+
+## Local web dashboard
+
+```sh
+python -m alvionta_core monitor --demo
+# Or monitor an existing local v0.3 run:
+python -m alvionta_core monitor workflow.sqlite RUN_ID
+```
+
+Open http://127.0.0.1:8765/ while the monitor runs. A read-only, local-only view shows reservations, tasks, dispatch reasons and recent events, without sending data to a hosted service or displaying prompts, results and lease tokens. Press Ctrl+C to stop.
 
 ## Local monitoring and verification
 
@@ -83,6 +106,6 @@ Read [operational limits and upgrade notes](docs/OPERATIONS.md), the [roadmap](R
 
 ## Scope
 
-For cooperating workers on a trusted host with a local database. Not a distributed execution engine, hard provider billing cap, external exactly-once guarantee, or authentication/authorization layer. Never expose its methods or database to untrusted clients. Use separate provider-side limits and vetted adapters with retries disabled for non-idempotent operations. In-flight external work cannot be cancelled by a pause or lease expiry.
+For cooperating workers on a trusted host with a local database. Not a distributed execution engine, hard provider billing cap, external exactly-once guarantee, or authentication/authorization layer. Never expose its methods or database to untrusted clients. Use separate provider-side limits. Read [adapter safety limits](docs/PROVIDERS.md) before opting into live requests. In-flight external work cannot be cancelled by a pause or lease expiry.
 
 No affiliation with OpenAI or any external model provider is implied.

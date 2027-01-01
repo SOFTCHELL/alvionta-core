@@ -100,11 +100,16 @@ class Queue:
                 status TEXT NOT NULL DEFAULT 'pending', attempt INTEGER NOT NULL DEFAULT 0,
                 token TEXT, lease_until REAL, result TEXT,
                 approval TEXT NOT NULL DEFAULT 'not_required',
+                dispatch_started INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (run_id, key))""")
             # In-place, transactional migration from the v0.1 schema.
             columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
             if "approval" not in columns:
                 db.execute("ALTER TABLE tasks ADD COLUMN approval TEXT NOT NULL DEFAULT 'not_required'")
+            if "dispatch_started" not in columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN dispatch_started INTEGER NOT NULL DEFAULT 0")
+                # A legacy in-flight paid claim may already have reached its provider.
+                db.execute("UPDATE tasks SET dispatch_started=1 WHERE reserve>0 AND attempt>0")
             # Also block an accidental legacy worker from dispatching an unapproved task.
             db.execute("""CREATE TRIGGER IF NOT EXISTS reject_unapproved_claim
                 BEFORE UPDATE OF status ON tasks
@@ -275,6 +280,34 @@ class Queue:
                              {d: json.loads(by_key[d]["result"]) for d in deps})
         return None
 
+    def begin_external(self, claim: Claim) -> bool:
+        """Atomically admit one external dispatch for this paid claim.
+
+        This is a local one-shot marker, not proof that bytes reached a provider
+        or a fence for remote side effects. On uncertainty, do not replay.
+        """
+        with self._tx() as db:
+            now = self._now()
+            self._recover(db, claim.run_id, now)
+            run = db.execute("SELECT paused FROM runs WHERE id=?", (claim.run_id,)).fetchone()
+            if run is None or run["paused"]:
+                return False
+            if db.execute("SELECT 1 FROM tasks WHERE run_id=? AND status='needs_review'",
+                          (claim.run_id,)).fetchone():
+                return False
+            task = db.execute("""SELECT attempt,reserve,payload FROM tasks WHERE run_id=? AND key=? AND token=?
+                AND status='running' AND lease_until>? AND reserve>0 AND dispatch_started=0
+                AND approval IN ('not_required','approved')""",
+                (claim.run_id, claim.key, claim.token, now)).fetchone()
+            if (task is None or task["attempt"] != claim.attempt or task["reserve"] != claim.reserve
+                    or task["payload"] != _json(claim.payload)):
+                return False
+            db.execute("UPDATE tasks SET dispatch_started=1 WHERE run_id=? AND key=?",
+                       (claim.run_id, claim.key))
+            self._event(db, claim.run_id, now, "external_dispatch_started", key=claim.key,
+                        status="running", attempt=task["attempt"])
+            return True
+
     def heartbeat(self, claim: Claim, *, lease_seconds: float = 60) -> bool:
         duration = self._duration(lease_seconds)
         with self._tx() as db:
@@ -338,7 +371,7 @@ class Queue:
             if run is None:
                 raise KeyError(run_id)
             self._recover(db, run_id, self._now())
-            rows = db.execute("""SELECT key,status,attempt,reserve,lease_until,approval,deps
+            rows = db.execute("""SELECT key,status,attempt,reserve,lease_until,approval,deps,dispatch_started
                 FROM tasks WHERE run_id=? ORDER BY position""", (run_id,)).fetchall()
             by_key = {row["key"]: row for row in rows}
             blocked = any(row["status"] == "needs_review" for row in rows)
@@ -347,6 +380,7 @@ class Queue:
             for row in rows:
                 task = dict(row)
                 deps = json.loads(task.pop("deps"))
+                task["dispatch_started"] = bool(task["dispatch_started"])
                 if row["status"] == "pending":
                     if blocked:
                         reason = "review_required"
