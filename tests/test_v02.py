@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from alvionta_core import Queue, TaskSpec
+from alvionta_core import Claim, Queue, TaskSpec
 from alvionta_core.__main__ import demo
 
 
@@ -123,6 +123,38 @@ os._exit(17)
         self.assertEqual(reopened.snapshot(run)["tasks"][0]["status"], "needs_review")
         self.assertEqual(reopened.snapshot(run)["allocated"], 2)
         self.assertEqual(reopened.snapshot(run)["tasks"][0]["attempt"], 1)
+
+    def test_real_worker_exit_retries_local_task_with_new_ownership(self):
+        run = self.q.create_run([TaskSpec("local", max_attempts=2)], budget=0)
+        code = """
+from dataclasses import asdict
+import json, os, sys
+from alvionta_core import Queue
+q = Queue(sys.argv[1], clock=lambda: 100.0)
+job = q.claim(sys.argv[2], lease_seconds=1)
+if job is None or job.key != "local" or job.attempt != 1:
+    sys.exit(99)
+print(json.dumps(asdict(job)), flush=True)
+os._exit(17)
+"""
+        completed = subprocess.run([sys.executable, "-c", code, str(self.path), run],
+                                   timeout=15, check=False, capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 17)
+        # Carry only the synthetic claim back to this test, not to the journal.
+        old = Claim(**json.loads(completed.stdout))
+        reopened = Queue(self.path, clock=lambda: self.now)
+        self.assertIsNone(reopened.claim(run))
+
+        self.now += 1
+        new = reopened.claim(run)
+        self.assertIsNotNone(new)
+        self.assertEqual((new.key, new.attempt), ("local", 2))
+        self.assertNotEqual(new.token, old.token)
+        self.assertFalse(reopened.finish(old, "stale"))
+        self.assertTrue(reopened.finish(new, "recovered"))
+        task, = reopened.snapshot(run)["tasks"]
+        self.assertEqual((task["status"], task["attempt"]), ("done", 2))
+        self.assertEqual(reopened.snapshot(run)["allocated"], 0)
 
     def test_migration_from_v01(self):
         old_path = self.path.with_name("v01.sqlite")
