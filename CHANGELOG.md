@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+- Add a real subprocess exit regression for local-task recovery, lease fencing,
+  and zero reservations (thanks @cz-sovv, PR #9).
+- Cover competing recovery workers, stale heartbeats/completions, retry
+  exhaustion, dependency gating, and crashes after paid dispatch admission.
+- Clarify crash recovery and the scope of offline verification.
+- Test and documentation patch; scheduler/provider logic and schema are unchanged.
+
 ## 0.3.0
 - Provider-neutral text adapters for OpenAI Responses, Anthropic Claude Messages,
   DeepSeek Chat Completions, localhost Ollama, and the offline mock.
