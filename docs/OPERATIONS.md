@@ -14,6 +14,21 @@ Set `TaskSpec(..., requires_approval=True)` explicitly. Once all dependencies ar
 
 Use a local file-backed database accessible only to trusted cooperating workers. Renew leases before expiry and verify eligibility before starting an external action. A lease fences database completion; it cannot fence an external service. An old worker may still execute remotely, so design your integration for provider idempotency where supported. Pause prevents new claims, not in-flight work. Clock values must come from the same trustworthy time reference; large clock adjustments can affect leases. Keep transactions short. Network filesystems, distributed workers, malicious processes and hostile SQLite files are out of scope.
 
+### Crash recovery (v0.3.1)
+
+Local replay-safe tasks can be reclaimed at lease expiry, up to their
+configured attempt limit. The next claim uses a new ownership token; stale
+heartbeats and completions must fail. Dependents remain blocked until the
+recovered task completes; exhausted attempts leave the task failed.
+A paid claim (including one with a recorded dispatch admission) instead
+requires explicit outcome review and retains its reservation.
+
+The regression suite exercises abrupt worker exits and competing claimants
+against temporary SQLite databases with a deterministic clock. All work is
+synthetic: no external provider is contacted and no real charges are measured.
+The v0.3.1 patch changes tests and documentation only; it adds no schema migration.
+Follow the same stop-workers and backup guidance when upgrading.
+
 ## Journal and monitoring
 
 `events(run_id, after=0, limit=100)` returns metadata ordered by increasing database event ID. Use the last ID for pagination. It records run creation, claims, terminal/retry outcomes, lease expiry, manual decisions, pause and resume. Heartbeats are intentionally not journaled. Task keys are included: use opaque/non-sensitive identifiers. Payloads, results, lease tokens and credentials are excluded from the journal but some task data exists in the database. The journal is not tamper-proof and does not establish reviewer identity. Back up the database, rotate operational data according to your own retention policy, and avoid production data in public bug reports.
